@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>梦幻3D星河圣诞树 - 沉浸式交互</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        canvas { display: block; }
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #d4af37; font-family: 'Arial', sans-serif; font-size: 20px; letter-spacing: 2px;
+            pointer-events: none; mix-blend-mode: overlay;
+        }
+        #instructions {
+            position: absolute; bottom: 30px; width: 100%; text-align: center;
+            color: rgba(255, 255, 255, 0.5); font-family: sans-serif; font-size: 14px;
+            pointer-events: none; user-select: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">正在凝聚星河...</div>
+    <div id="instructions">拖动旋转视角 | 鼠标划过树身触发星尘散落</div>
+
+    <!-- 引入 Three.js 及相关库 (使用 CDN) -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // --- 全局变量 ---
+        let scene, camera, renderer, composer, controls;
+        let treeSystem, treeGeometry;
+        let raycaster = new THREE.Raycaster();
+        let mouse = new THREE.Vector2();
+        let interactionPlane; 
+        let clock = new THREE.Clock();
+        
+        // 粒子配置
+        const PARTICLE_COUNT = 25000;
+        const TREE_HEIGHT = 50;
+        const TREE_RADIUS = 20;
+        
+        // 交互点
+        let hoverPoint = new THREE.Vector3(9999, 9999, 9999);
+
+        init();
+        animate();
+
+        function init() {
+            // 1. 场景搭建
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000510, 0.002); // 深空雾气
+
+            // 2. 摄像机
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 20, 80);
+
+            // 3. 渲染器
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            document.body.appendChild(renderer.domElement);
+
+            // 4. 控制器 (360度环绕)
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 0.5;
+            controls.maxPolarAngle = Math.PI / 1.4; // 限制不能钻到地下
+
+            // 5. 后期处理 (辉光 Bloom)
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0;
+            bloomPass.strength = 1.2; // 辉光强度
+            bloomPass.radius = 0.5;
+            
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // --- 创建内容 ---
+            createGalaxyBackground();
+            createParticleTree();
+            createDecorations();
+            createInteractionPlane();
+            createLighting();
+
+            // 事件监听
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('mousemove', onMouseMove);
+            
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        // --- 核心逻辑：粒子圣诞树 ---
+        function createParticleTree() {
+            const positions = [];
+            const colors = [];
+            const originalPositions = []; // 记录归位坐标
+            const velocities = []; // 粒子速度
+
+            const colorGreen = new THREE.Color(0x004d25); // 深祖母绿
+            const colorGold = new THREE.Color(0xf5e3a8);  // 浅香槟金
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                // 螺旋向上算法
+                const y = Math.random() * TREE_HEIGHT;
+                const progress = 1 - (y / TREE_HEIGHT); // 0 (顶) to 1 (底)
+                const radiusAtHeight = progress * TREE_RADIUS;
+                
+                // 增加一点随机散布，让树看起来蓬松
+                const angle = Math.random() * Math.PI * 2;
+                const r = Math.sqrt(Math.random()) * radiusAtHeight; // 均匀分布在圆内
+                
+                const x = r * Math.cos(angle);
+                const z = r * Math.sin(angle);
+
+                positions.push(x, y - TREE_HEIGHT/2 + 5, z); // 中心对其
+                originalPositions.push(x, y - TREE_HEIGHT/2 + 5, z);
+                velocities.push(0, 0, 0);
+
+                // 颜色混合逻辑
+                const mixRatio = Math.random();
+                // 主要是绿色，偶尔混入金色作为闪光点
+                const finalColor = mixRatio > 0.85 ? colorGold : colorGreen;
+                
+                // 树顶更亮
+                if (y > TREE_HEIGHT * 0.8) finalColor.lerp(new THREE.Color(0xffffff), 0.3);
+
+                colors.push(finalColor.r, finalColor.g, finalColor.b);
+            }
+
+            treeGeometry = new THREE.BufferGeometry();
+            treeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            treeGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            
+            // 自定义属性用于物理计算
+            treeGeometry.userData = {
+                originalPositions: new Float32Array(originalPositions),
+                velocities: new Float32Array(velocities)
+            };
+
+            const material = new THREE.PointsMaterial({
+                size: 0.35,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true,
+                opacity: 0.8,
+                map: getTexture(), // 使用圆形纹理
+            });
+
+            treeSystem = new THREE.Points(treeGeometry, material);
+            scene.add(treeSystem);
+        }
+
+        // --- 装饰品：金属蓝球与礼物 ---
+        function createDecorations() {
+            // 1. 金属蓝透明装饰球
+            const sphereGeo = new THREE.SphereGeometry(1, 32, 32);
+            const blueMetalMat = new THREE.MeshPhysicalMaterial({
+                color: 0x2266cc,
+                metalness: 0.65,
+                roughness: 0.25,
+                transmission: 0.6, // 透明度
+                thickness: 2,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.1,
+                emissive: 0x001133,
+                emissiveIntensity: 0.2
+            });
+
+            // 螺旋点缀
+            for(let i=0; i<25; i++) {
+                const mesh = new THREE.Mesh(sphereGeo, blueMetalMat);
+                const t = i / 25;
+                const y = (t * TREE_HEIGHT) - (TREE_HEIGHT/2) + 5;
+                const r = (1-t) * TREE_RADIUS + 1.5; // 稍微在树外
+                const angle = t * Math.PI * 10;
+                
+                mesh.position.set(
+                    Math.cos(angle) * r,
+                    y,
+                    Math.sin(angle) * r
+                );
+                // 随机大小
+                const s = 0.5 + Math.random() * 0.8;
+                mesh.scale.set(s,s,s);
+                scene.add(mesh);
+            }
+
+            // 2. 树顶星芒
+            const starGeo = new THREE.OctahedronGeometry(2, 0);
+            const starMat = new THREE.MeshBasicMaterial({ color: 0xffffee });
+            const star = new THREE.Mesh(starGeo, starMat);
+            star.position.set(0, TREE_HEIGHT/2 + 6, 0);
+            scene.add(star);
+            
+            // 星星发光层
+            const starLight = new THREE.PointLight(0xffffee, 2, 50);
+            starLight.position.copy(star.position);
+            scene.add(starLight);
+
+            // 3. 简单的礼物盒 (底部)
+            const boxGeo = new THREE.BoxGeometry(2.5, 2.5, 2.5);
+            const boxColors = [0xff3333, 0xffd700, 0xffffff];
+            
+            for(let i=0; i<8; i++) {
+                const mat = new THREE.MeshStandardMaterial({ 
+                    color: boxColors[Math.floor(Math.random()*3)],
+                    roughness: 0.3, metalness: 0.1
+                });
+                const box = new THREE.Mesh(boxGeo, mat);
+                const angle = Math.random() * Math.PI * 2;
+                const r = Math.random() * 10 + 5;
+                box.position.set(Math.cos(angle)*r, -TREE_HEIGHT/2 + 6, Math.sin(angle)*r);
+                box.rotation.y = Math.random();
+                scene.add(box);
+            }
+        }
+
+        // --- 背景：银河系 ---
+        function createGalaxyBackground() {
+            const starsGeometry = new THREE.BufferGeometry();
+            const starsCnt = 5000;
+            const posArray = new Float32Array(starsCnt * 3);
+            
+            for(let i = 0; i < starsCnt * 3; i++) {
+                posArray[i] = (Math.random() - 0.5) * 300;
+            }
+            
+            starsGeometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+            const starsMaterial = new THREE.PointsMaterial({
+                size: 0.2,
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending
+            });
+            
+            const starField = new THREE.Points(starsGeometry, starsMaterial);
+            scene.add(starField);
+        }
+
+        // --- 辅助：交互射线平面 ---
+        function createInteractionPlane() {
+            // 创建一个隐形的圆锥体用于接收射线检测，比计算几万个粒子性能好
+            const geometry = new THREE.ConeGeometry(TREE_RADIUS, TREE_HEIGHT, 32);
+            const material = new THREE.MeshBasicMaterial({ visible: false });
+            interactionPlane = new THREE.Mesh(geometry, material);
+            interactionPlane.position.set(0, 5, 0);
+            scene.add(interactionPlane);
+        }
+
+        // --- 辅助：灯光 ---
+        function createLighting() {
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.2);
+            scene.add(ambientLight);
+
+            // 暖色点光源烘托气氛
+            const pLight1 = new THREE.PointLight(0xffaa00, 1, 100);
+            pLight1.position.set(20, 10, 20);
+            scene.add(pLight1);
+            
+            const pLight2 = new THREE.PointLight(0x0055ff, 1, 100);
+            pLight2.position.set(-20, 10, -20);
+            scene.add(pLight2);
+        }
+
+        // --- 逻辑：生成圆形纹理 ---
+        function getTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const context = canvas.getContext('2d');
+            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.2, 'rgba(240,240,240,1)');
+            gradient.addColorStop(0.4, 'rgba(128,128,128,1)');
+            gradient.addColorStop(1, 'rgba(0,0,0,1)');
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, 32, 32);
+            const texture = new THREE.Texture(canvas);
+            texture.needsUpdate = true;
+            return texture;
+        }
+
+        function onMouseMove(event) {
+            // 归一化鼠标坐标
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            // 射线检测
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObject(interactionPlane);
+
+            if (intersects.length > 0) {
+                // 鼠标碰到了树的大概区域
+                hoverPoint.copy(intersects[0].point);
+                // 暂停自动旋转以便用户交互
+                controls.autoRotate = false;
+            } else {
+                hoverPoint.set(9999, 9999, 9999); // 移开
+                controls.autoRotate = true;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 动画循环 ---
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const time = clock.getElapsedTime();
+            
+            // 粒子物理模拟
+            updateParticles();
+
+            // 装饰球自转
+            scene.traverse((obj) => {
+                if(obj.isMesh && obj.geometry.type === 'SphereGeometry') {
+                    obj.rotation.y += 0.01;
+                    obj.rotation.z += 0.005;
+                }
+            });
+
+            controls.update();
+            // 使用 composer 替代 renderer.render
+            composer.render();
+        }
+
+        function updateParticles() {
+            if (!treeSystem) return;
+
+            const positions = treeSystem.geometry.attributes.position.array;
+            const originalPositions = treeSystem.geometry.userData.originalPositions;
+            
+            // 物理参数
+            const mouseRadius = 8.0; // 鼠标影响半径
+            const forceStrength = 3.0; // 斥力强度
+            const returnSpeed = 0.05; // 回归原位的速度 (弹性)
+            const randomDrift = 0.02; // 自然漂浮感
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const px = positions[i * 3];
+                const py = positions[i * 3 + 1];
+                const pz = positions[i * 3 + 2];
+
+                const ox = originalPositions[i * 3];
+                const oy = originalPositions[i * 3 + 1];
+                const oz = originalPositions[i * 3 + 2];
+
+                // 1. 计算与鼠标接触点的距离
+                const dx = px - hoverPoint.x;
+                const dy = py - hoverPoint.y;
+                const dz = pz - hoverPoint.z;
+                const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+                let vx = 0;
+                let vy = 0;
+                let vz = 0;
+
+                // 2. 鼠标斥力效果 (颗粒消散)
+                if (dist < mouseRadius) {
+                    const force = (mouseRadius - dist) / mouseRadius;
+                    const angle = Math.atan2(dy, dx); // 简单向外推
+                    // 让粒子沿着径向炸开，带一点随机噪点
+                    vx += (dx / dist) * force * forceStrength + (Math.random()-0.5); 
+                    vy += (dy / dist) * force * forceStrength + (Math.random()-0.5);
+                    vz += (dz / dist) * force * forceStrength + (Math.random()-0.5);
+                }
+
+                // 3. 回归原位 (弹簧效果)
+                vx += (ox - px) * returnSpeed;
+                vy += (oy - py) * returnSpeed;
+                vz += (oz - pz) * returnSpeed;
+
+                // 4. 自然闪烁漂浮
+                vx += Math.sin(time * 2 + py * 0.1) * randomDrift;
+                
+                // 应用位置更新
+                positions[i * 3] += vx;
+                positions[i * 3 + 1] += vy;
+                positions[i * 3 + 2] += vz;
+            }
+
+            treeSystem.geometry.attributes.position.needsUpdate = true;
+            
+            // 让整个树稍微有一点点呼吸旋转
+            // treeSystem.rotation.y = Math.sin(time * 0.1) * 0.05;
+        }
+    </script>
+</body>
+</html>
